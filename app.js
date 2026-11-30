@@ -15,12 +15,17 @@
  * ------------------------------------------------------------------ */
 
 const PREFIX = 'filebeam-v1-';
+// Fallback when a direct connection is blocked: a public Piping Server
+// (https://github.com/nwtgck/piping-server). It streams data from sender to
+// receiver over HTTPS and stores nothing. No account needed.
+const RELAY = 'https://ppng.io';
+const RELAY_HANDSHAKE_TIMEOUT = 20000;
 const CODE_LEN = 6;
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I/L confusion
 const CHUNK = 16 * 1024;              // bytes per data-channel message
 const READ_SLICE = 1024 * 1024;       // bytes read from disk at a time
 const MAX_BUFFERED = 4 * 1024 * 1024; // backpressure limit on the channel
-const CONNECT_TIMEOUT = 20000;
+const CONNECT_TIMEOUT = 12000; // then fall back to the relay
 const PREVIEW_MAX = 50 * 1024 * 1024; // show image thumbnails up to this size
 const RING_CIRC = 2 * Math.PI * 34;
 
@@ -99,16 +104,57 @@ function rateText(done, total, t0) {
 
 function plural(n, word) { return `${n} ${word}${n === 1 ? '' : 's'}`; }
 
+/* ---------- network paths (ICE servers) ----------
+ * STUN lets two devices find a direct path. When routers or the ISP block that
+ * (Wi-Fi client isolation, carrier-grade NAT), a TURN relay carries the
+ * still-encrypted data instead. TURN credentials come from Metered's free
+ * Open Relay (20 GB/month). Paste your credentials URL below:
+ *   https://<your-app>.metered.live/api/v1/turn/credentials?apiKey=<key>
+ */
+const TURN_CREDENTIALS_URL = '';
+
+const STUN_SERVERS = [
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.l.google.com:19302' },
+];
+let iceServers = STUN_SERVERS;
+
+const iceReady = (async () => {
+  if (!TURN_CREDENTIALS_URL) return;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch(TURN_CREDENTIALS_URL, { signal: ctrl.signal, cache: 'no-store' });
+    clearTimeout(t);
+    const list = await res.json();
+    if (Array.isArray(list) && list.length) iceServers = [...STUN_SERVERS, ...list];
+  } catch { /* relay unavailable: direct connections still work */ }
+})();
+
 function peerOptions() {
-  return {
-    debug: 1,
-    config: {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:global.stun.twilio.com:3478' },
-      ],
-    },
-  };
+  return { debug: 1, config: { iceServers } };
+}
+
+/** 'direct' or 'relay' for an open connection ('' if unknown). */
+async function connectionType(conn) {
+  try {
+    const pc = conn.peerConnection;
+    if (!pc) return '';
+    const stats = await pc.getStats();
+    let pairId = '';
+    stats.forEach((s) => { if (s.type === 'transport' && s.selectedCandidatePairId) pairId = s.selectedCandidatePairId; });
+    let pair = null;
+    stats.forEach((s) => {
+      if (s.type !== 'candidate-pair') return;
+      if (pairId ? s.id === pairId : (s.selected || (s.nominated && s.state === 'succeeded'))) pair = s;
+    });
+    if (!pair) return '';
+    const local = stats.get(pair.localCandidateId);
+    const remote = stats.get(pair.remoteCandidateId);
+    return local?.candidateType === 'relay' || remote?.candidateType === 'relay' ? 'relay' : 'direct';
+  } catch {
+    return '';
+  }
 }
 
 function describeError(err) {
@@ -332,6 +378,7 @@ $('#stop-btn').addEventListener('click', stopSharing);
 
 function stopSharing() {
   if (sendPeer) { const p = sendPeer; sendPeer = null; p.destroy(); }
+  if (relayCtrl) { relayCtrl.abort(); relayCtrl = null; }
   if (sharing) { sharing = false; setBusy(-1); }
   $('#qr').replaceChildren();
   $('#link-box').hidden = true;
@@ -379,11 +426,18 @@ function setSendStatus(text, kind = 'wait') {
   s.append(dot, el('span', null, text));
 }
 
-function startSharing(attempt = 0) {
+async function startSharing(attempt = 0) {
+  setSendStatus('Getting a code…');
+  await iceReady;
+  if (!sharing) return; // stopped while waiting
   const code = makeCode();
   const peer = new Peer(PREFIX + code, peerOptions());
   sendPeer = peer;
-  setSendStatus('Getting a code…');
+
+  // Also listen on the relay, for receivers whose direct connection gets blocked.
+  if (relayCtrl) relayCtrl.abort();
+  relayCtrl = new AbortController();
+  relayListen(code, relayCtrl);
 
   peer.on('open', () => {
     if (peer !== sendPeer) return;
@@ -408,8 +462,95 @@ function startSharing(attempt = 0) {
       startSharing(attempt + 1);
       return;
     }
+    if (!peer.open && ['network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type)) {
+      // Can't reach the direct-connection server, but the relay still works.
+      renderCode(code);
+      showLink(code);
+      setSendStatus('Waiting for the other device (relay mode)…');
+      return;
+    }
     setSendStatus(describeError(err), 'error');
   });
+}
+
+/* ---------- relay fallback: sender side ----------
+ * Paths on the relay (all under RELAY/PREFIX+code):
+ *   /req            receiver -> sender   {"rid": "..."}   (receiver asks for the files)
+ *   /<rid>/manifest sender -> receiver   file list
+ *   /<rid>/f<i>     sender -> receiver   file bytes
+ *   /<rid>/ack      receiver -> sender   "ok"
+ * Each POST waits on the relay until the matching GET arrives.
+ */
+let relayCtrl = null;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function relayListen(code, ctrl) {
+  const base = `${RELAY}/${PREFIX}${code}`;
+  while (!ctrl.signal.aborted) {
+    try {
+      const res = await fetch(`${base}/req`, { signal: ctrl.signal, cache: 'no-store' });
+      if (!res.ok) throw new Error(`relay ${res.status}`);
+      const req = JSON.parse(await res.text());
+      if (req && /^[a-z0-9]{8,32}$/.test(req.rid)) relaySendTo(`${base}/${req.rid}`, ctrl);
+    } catch {
+      if (ctrl.signal.aborted) return;
+      await sleep(3000);
+    }
+  }
+}
+
+/** POST via XHR so we get upload progress. Resolves when the receiver has taken everything. */
+function relayPost(url, body, signal, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    if (onProgress) xhr.upload.onprogress = (e) => onProgress(e.loaded);
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`Relay error ${xhr.status}`)));
+    xhr.onerror = () => reject(new Error('Lost connection to the relay.'));
+    xhr.onabort = () => reject(new Error('Cancelled.'));
+    signal.addEventListener('abort', () => xhr.abort(), { once: true });
+    xhr.send(body);
+  });
+}
+
+async function relaySendTo(base, ctrl) {
+  const n = ++deviceCount;
+  const files = selected.slice();
+  const total = files.reduce((a, f) => a + f.size, 0);
+  const c = transferCard(n, total);
+  c.title.textContent = `Device ${n} · via relay`;
+  setPill(c.pill, 'Sending', 'gold');
+  try {
+    await relayPost(`${base}/manifest`, JSON.stringify({
+      files: files.map((f) => ({ name: f.name, size: f.size, type: f.type })),
+    }), ctrl.signal);
+
+    const t0 = performance.now();
+    let before = 0;
+    let lastUi = 0;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      c.current.textContent = files.length > 1 ? `${f.name} (${i + 1} of ${files.length})` : f.name;
+      await relayPost(`${base}/f${i}`, f, ctrl.signal, (loaded) => {
+        const now = performance.now();
+        if (now - lastUi < 150) return;
+        lastUi = now;
+        const sent = before + loaded;
+        c.prog.set(total ? sent / total : 1);
+        c.metaLeft.textContent = `${formatBytes(sent)} of ${formatBytes(total)}`;
+        c.metaRight.textContent = rateText(sent, total, t0);
+      });
+      before += f.size;
+    }
+    c.prog.set(1);
+    c.metaRight.textContent = 'Waiting for confirmation…';
+    const ack = await fetch(`${base}/ack`, { signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(60000)]) });
+    await ack.text();
+    c.delivered(files.length, total);
+  } catch (e) {
+    c.fail(ctrl.signal.aborted ? 'Stopped.' : (e.message || 'Transfer failed.'));
+  }
 }
 
 function showLink(code) {
@@ -453,19 +594,16 @@ function waitForBuffer(conn) {
   }).then(() => waitForBuffer(conn));
 }
 
-function sendTo(conn) {
-  const n = ++deviceCount;
-  const files = selected.slice();
-  const total = files.reduce((a, f) => a + f.size, 0);
-
-  // Card UI
+/** A card in the sender's list showing one receiving device. */
+function transferCard(n, total) {
   const li = el('li', 'rounded-2xl border border-white/[0.07] bg-white/[0.025] p-4 animate-pop');
   const head = el('div', 'flex items-center gap-3');
   const avatar = el('div', 'grid size-10 shrink-0 place-items-center rounded-xl bg-gold-500/10 text-gold-300');
   avatar.append(icon('device', 'size-5', 1.6));
   const who = el('div', 'min-w-0 flex-1');
   const current = el('p', 'truncate text-xs text-zinc-400', 'Connecting…');
-  who.append(el('p', 'text-sm font-semibold', `Device ${n}`), current);
+  const title = el('p', 'text-sm font-semibold', `Device ${n}`);
+  who.append(title, current);
   const pill = el('span');
   setPill(pill, 'Connecting', 'amber');
   head.append(avatar, who, pill);
@@ -478,35 +616,58 @@ function sendTo(conn) {
   $('#transfers').append(li);
 
   let finished = false;
-  const fail = (msg) => {
-    if (finished) return;
-    finished = true;
-    setPill(pill, 'Failed', 'rose');
-    prog.state('error');
-    current.textContent = msg;
-    metaRight.textContent = '';
+  return {
+    li, title, current, pill, prog, metaLeft, metaRight,
+    get finished() { return finished; },
+    fail(msg) {
+      if (finished) return;
+      finished = true;
+      setPill(pill, 'Failed', 'rose');
+      prog.state('error');
+      current.textContent = msg;
+      metaRight.textContent = '';
+    },
+    delivered(count, bytes) {
+      if (finished) return;
+      finished = true;
+      prog.set(1);
+      prog.state('ok');
+      setPill(pill, 'Delivered', 'gold');
+      setSendStatus('Delivered. Keep this page open to send to more devices.', 'ok');
+      current.textContent = `${plural(count, 'file')} delivered`;
+      metaLeft.textContent = formatBytes(bytes);
+      metaRight.textContent = '';
+    },
   };
+}
+
+function sendTo(conn) {
+  const files = selected.slice();
+  const total = files.reduce((a, f) => a + f.size, 0);
+
+  // The card is created only once the direct connection opens. If it never
+  // opens, the receiver retries through the relay, which makes its own card.
+  let card = null;
+  const fail = (msg) => { if (card) card.fail(msg); };
 
   conn.on('data', (data) => {
-    if (typeof data !== 'string') return;
+    if (typeof data !== 'string' || !card) return;
     try {
       const msg = JSON.parse(data);
-      if (msg.type === 'received' && !finished) {
-        finished = true;
-        prog.set(1);
-        prog.state('ok');
-        setPill(pill, 'Delivered', 'gold'); setSendStatus('Delivered. Keep this page open to send to more devices.', 'ok');
-        current.textContent = `${plural(files.length, 'file')} delivered`;
-        metaLeft.textContent = formatBytes(total);
-        metaRight.textContent = '';
-      }
+      if (msg.type === 'received') card.delivered(files.length, total);
     } catch { /* ignore */ }
   });
   conn.on('close', () => fail('Disconnected before the transfer finished.'));
   conn.on('error', (err) => fail(describeError(err)));
 
   conn.on('open', async () => {
+    const n = ++deviceCount;
+    card = transferCard(n, total);
+    const { title, current, pill, prog, metaLeft, metaRight } = card;
     setPill(pill, 'Sending', 'gold');
+    connectionType(conn).then((t) => {
+      if (t) title.textContent = `Device ${n} · ${t === 'relay' ? 'via relay' : 'direct'}`;
+    });
     try {
       conn.send(JSON.stringify({
         type: 'manifest',
@@ -544,7 +705,7 @@ function sendTo(conn) {
       }
 
       conn.send(JSON.stringify({ type: 'done' }));
-      if (!finished) {
+      if (!card.finished) {
         prog.set(1);
         metaLeft.textContent = `${formatBytes(total)} of ${formatBytes(total)}`;
         metaRight.textContent = 'Waiting for confirmation…';
@@ -674,7 +835,9 @@ function recvError(title, msg) {
 }
 
 function showRecvForm() {
+  connectSeq++; // invalidates any connection attempt still in progress
   if (recvPeer) { const p = recvPeer; recvPeer = null; p.destroy(); }
+  if (recvRelayCtrl) { recvRelayCtrl.abort(); recvRelayCtrl = null; }
   $('#recv-session').hidden = true;
   $('#recv-form').hidden = false;
   focusFirstEmpty();
@@ -693,15 +856,17 @@ $('#save-all').addEventListener('click', async () => {
   }
 });
 
-function connect(raw) {
+let connectSeq = 0;
+
+async function connect(raw) {
   const code = normalizeCode(raw).slice(0, CODE_LEN);
   if (code.length !== CODE_LEN) {
     shakeOtp();
     focusFirstEmpty();
     return;
   }
-  if (!window.Peer) { toast('Could not load the connection library. Reload the page.'); return; }
   if (recvPeer) { const p = recvPeer; recvPeer = null; p.destroy(); }
+  if (recvRelayCtrl) { recvRelayCtrl.abort(); recvRelayCtrl = null; }
 
   $('#recv-form').hidden = true;
   $('#recv-session').hidden = false;
@@ -712,33 +877,137 @@ function connect(raw) {
   setRing('connecting');
   setRecv('Connecting…', `Looking for code ${code}`);
 
+  const seq = ++connectSeq;
+  await iceReady;
+  if (seq !== connectSeq || $('#recv-session').hidden) return; // cancelled or superseded
+
+  // No direct-connection library (offline CDN etc.): go straight to the relay.
+  if (!window.Peer) { relayReceive(code, seq); return; }
+
   const peer = new Peer(peerOptions());
   recvPeer = peer;
   let timer = null;
+  let settled = false; // true once we've either fallen back or shown a final error
+
+  const fallBack = () => {
+    if (settled || seq !== connectSeq) return;
+    settled = true;
+    clearTimeout(timer);
+    if (recvPeer === peer) recvPeer = null;
+    peer.destroy();
+    relayReceive(code, seq);
+  };
 
   peer.on('open', () => {
     if (peer !== recvPeer) return;
     const conn = peer.connect(PREFIX + code, { serialization: 'raw', reliable: true });
-    timer = setTimeout(() => {
-      if (!conn.open && peer === recvPeer) {
-        recvError('Connection blocked',
-          'Could not make a direct connection. Some networks block peer-to-peer; try putting both devices on the same Wi-Fi.');
-        recvPeer = null;
-        peer.destroy();
-      }
-    }, CONNECT_TIMEOUT);
-    receiveFrom(conn, peer, code, () => clearTimeout(timer));
+    timer = setTimeout(() => { if (!conn.open) fallBack(); }, CONNECT_TIMEOUT);
+    receiveFrom(conn, peer, code, () => { settled = true; clearTimeout(timer); }, fallBack);
   });
 
   peer.on('error', (err) => {
-    if (peer !== recvPeer) return;
-    clearTimeout(timer);
+    if (peer !== recvPeer || settled) return;
     if (err.type === 'peer-unavailable') {
+      settled = true;
+      clearTimeout(timer);
       recvError('Code not found', `Nobody is sharing with ${code}. Check the code and make sure the sending page is still open.`);
     } else {
-      recvError('Something went wrong', describeError(err));
+      fallBack(); // signaling server unreachable or WebRTC failed: try the relay
     }
   });
+}
+
+/* ---------- relay fallback: receiver side ---------- */
+
+let recvRelayCtrl = null;
+
+function showReceiveDone(count, total) {
+  setRing('done');
+  setRecv('All files received', `${plural(count, 'file')} · ${formatBytes(total)}. Tap Save to keep them.`, 'ok');
+  $('#save-all').hidden = count === 0;
+  $('#recv-reset').textContent = 'Receive more';
+  $('#recv-reset').dataset.mode = 'more';
+}
+
+async function relayReceive(code, seq) {
+  const base = `${RELAY}/${PREFIX}${code}`;
+  const rid = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => (b % 36).toString(36)).join('');
+  const ctrl = new AbortController();
+  recvRelayCtrl = ctrl;
+  const stale = () => seq !== connectSeq || ctrl.signal.aborted;
+
+  setRing('connecting');
+  setRecv('Switching to relay…', 'A direct connection was blocked by the network, so FileBeam is using a relay server instead.');
+
+  let busyCounted = false;
+  try {
+    // Handshake: ask the sender for the files and wait for the file list.
+    const handshake = AbortSignal.any([ctrl.signal, AbortSignal.timeout(RELAY_HANDSHAKE_TIMEOUT)]);
+    const ask = fetch(`${base}/req`, { method: 'POST', body: JSON.stringify({ rid }), signal: handshake })
+      .then((r) => r.text());
+    const res = await fetch(`${base}/${rid}/manifest`, { signal: handshake, cache: 'no-store' });
+    const info = JSON.parse(await res.text());
+    await ask.catch(() => {});
+    if (stale()) return;
+
+    const manifest = (Array.isArray(info.files) ? info.files : []).map((f) => ({
+      name: String(f.name || 'file'),
+      size: Number(f.size) || 0,
+      type: String(f.type || ''),
+    }));
+    const total = manifest.reduce((a, f) => a + f.size, 0);
+    const rows = manifest.map(fileRow);
+    busyCounted = true;
+    setBusy(1);
+    setRing('progress', 0);
+    setRecv(`Receiving ${plural(manifest.length, 'file')} via relay`, `0 B of ${formatBytes(total)}`);
+
+    const t0 = performance.now();
+    let got = 0;
+    let lastUi = 0;
+    for (let i = 0; i < manifest.length; i++) {
+      // Give up if the sender never starts this file (page closed); no limit once data flows.
+      const fileCtrl = new AbortController();
+      ctrl.signal.addEventListener('abort', () => fileCtrl.abort(), { once: true });
+      const startTimer = setTimeout(() => fileCtrl.abort(new DOMException('No data from sender', 'TimeoutError')), 60000);
+      const fileRes = await fetch(`${base}/${rid}/f${i}`, { signal: fileCtrl.signal, cache: 'no-store' })
+        .finally(() => clearTimeout(startTimer));
+      if (!fileRes.ok || !fileRes.body) throw new Error(`Relay error ${fileRes.status}`);
+      const reader = fileRes.body.getReader();
+      const chunks = [];
+      let fileGot = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        fileGot += value.byteLength;
+        got += value.byteLength;
+        const now = performance.now();
+        if (now - lastUi > 150) {
+          lastUi = now;
+          rows[i].progress(fileGot);
+          setRing('progress', total ? got / total : 1);
+          const rate = rateText(got, total, t0);
+          setRecv(`Receiving ${plural(manifest.length, 'file')} via relay`,
+            `${formatBytes(got)} of ${formatBytes(total)}${rate ? ' · ' + rate : ''}`);
+        }
+      }
+      if (fileGot !== manifest[i].size) throw new Error('The file arrived incomplete.');
+      rows[i].ready(new Blob(chunks, { type: manifest[i].type || 'application/octet-stream' }));
+    }
+
+    fetch(`${base}/${rid}/ack`, { method: 'POST', body: 'ok' }).catch(() => {});
+    if (!stale()) showReceiveDone(manifest.length, total);
+  } catch (e) {
+    if (stale()) return;
+    const timedOut = e && (e.name === 'TimeoutError' || e.name === 'AbortError');
+    recvError(timedOut ? 'Could not connect' : 'Transfer interrupted', timedOut
+      ? 'Neither a direct connection nor the relay reached the sender. Make sure the sending page is still open and both devices are online.'
+      : (e.message || 'The transfer stopped before it finished.'));
+  } finally {
+    if (busyCounted) setBusy(-1);
+    if (recvRelayCtrl === ctrl) recvRelayCtrl = null;
+  }
 }
 
 function fileRow(f) {
@@ -790,7 +1059,8 @@ function fileRow(f) {
   };
 }
 
-function receiveFrom(conn, peer, code, onOpen) {
+function receiveFrom(conn, peer, code, onOpen, onFailBeforeOpen) {
+  let opened = false;
   let manifest = [];
   let rows = [];
   let cur = null;
@@ -804,10 +1074,14 @@ function receiveFrom(conn, peer, code, onOpen) {
   const endBusy = () => { if (counted) { counted = false; setBusy(-1); } };
 
   conn.on('open', () => {
+    opened = true;
     onOpen();
     counted = true;
     setBusy(1);
     setRecv('Connected', 'Waiting for the files…');
+    connectionType(conn).then((t) => {
+      if (t && !manifest.length) setRecv(t === 'relay' ? 'Connected via relay' : 'Connected directly', 'Waiting for the files…');
+    });
   });
 
   conn.on('data', (data) => {
@@ -835,11 +1109,7 @@ function receiveFrom(conn, peer, code, onOpen) {
       } else if (msg.type === 'done') {
         complete = true;
         conn.send(JSON.stringify({ type: 'received' }));
-        setRing('done');
-        setRecv('All files received', `${plural(manifest.length, 'file')} · ${formatBytes(total)}. Tap Save to keep them.`, 'ok');
-        $('#save-all').hidden = manifest.length === 0;
-        $('#recv-reset').textContent = 'Receive more';
-        $('#recv-reset').dataset.mode = 'more';
+        showReceiveDone(manifest.length, total);
         endBusy();
       }
       return;
@@ -865,6 +1135,7 @@ function receiveFrom(conn, peer, code, onOpen) {
 
   conn.on('close', () => {
     endBusy();
+    if (!opened) { onFailBeforeOpen(); return; }
     if (!complete && peer === recvPeer) {
       recvError('Transfer interrupted', 'The sender disconnected before the transfer finished.');
     }
@@ -872,6 +1143,7 @@ function receiveFrom(conn, peer, code, onOpen) {
 
   conn.on('error', (err) => {
     endBusy();
+    if (!opened) { onFailBeforeOpen(); return; }
     if (peer === recvPeer) recvError('Something went wrong', describeError(err));
   });
 }

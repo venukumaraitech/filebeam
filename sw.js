@@ -6,7 +6,7 @@
  *    then the app opens and picks them up (see loadSharedFiles in app.js).
  * Bump VERSION whenever you change files in SHELL_FILES.
  */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL = `filebeam-shell-${VERSION}`;
 const RUNTIME = 'filebeam-runtime-v1';
 const SHARE = 'filebeam-share';
