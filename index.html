@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en" class="bg-[#09090b]">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#09090b">
+  <title>FileBeam</title>
+  <meta name="description" content="Send files directly from one device to another. Nothing is stored on a server.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23f3e3bb'/%3E%3Cstop offset='1' stop-color='%23c79a4b'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3Cpath d='M17.5 6 9 18h6l-1.5 8L23 14h-6z' fill='%231b1407'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet">
+
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.1.11/dist/index.global.js"></script>
+  <style type="text/tailwindcss">
+    @theme {
+      --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+      --font-serif: "Instrument Serif", ui-serif, Georgia, serif;
+      --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+      /* Champagne gold */
+      --color-gold-50:  #fbf6ea;
+      --color-gold-100: #f6ecd2;
+      --color-gold-200: #efdcae;
+      --color-gold-300: #e4c587;
+      --color-gold-400: #d6ab62;
+      --color-gold-500: #c49447;
+      --color-gold-600: #a67836;
+      --color-gold-700: #7f5a29;
+
+      --animate-shake: shake .4s ease-in-out;
+      --animate-pop: pop .35s cubic-bezier(.2,.9,.3,1.3);
+      --animate-shimmer: shimmer 2.4s linear infinite;
+      @keyframes shake {
+        0%, 100% { transform: translateX(0); }
+        20%, 60% { transform: translateX(-6px); }
+        40%, 80% { transform: translateX(6px); }
+      }
+      @keyframes pop {
+        0% { transform: scale(.6); opacity: 0; }
+        100% { transform: scale(1); opacity: 1; }
+      }
+      @keyframes shimmer {
+        0% { background-position: -200% 0; }
+        100% { background-position: 200% 0; }
+      }
+    }
+    @layer components {
+      .btn-primary {
+        @apply relative inline-flex cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-xl bg-linear-to-b from-gold-200 via-gold-300 to-gold-500 px-5 py-3 font-semibold text-[#1b1407] shadow-[0_10px_40px_-10px_rgba(214,171,98,.55)] ring-1 ring-inset ring-white/40 transition duration-200 hover:brightness-110 active:scale-[.98] disabled:pointer-events-none disabled:opacity-30 disabled:shadow-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold-300;
+      }
+      .btn-secondary {
+        @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2 text-sm font-medium text-zinc-200 transition hover:border-white/20 hover:bg-white/[0.08] active:scale-[.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold-300;
+      }
+      .btn-ghost {
+        @apply inline-flex cursor-pointer items-center justify-center rounded-lg p-2 text-zinc-500 transition hover:bg-rose-400/10 hover:text-rose-300 focus-visible:outline-2 focus-visible:outline-gold-300;
+      }
+      .row-card {
+        @apply flex items-center gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.025] p-3 transition hover:border-white/[0.12];
+      }
+      .otp-box {
+        @apply h-14 w-11 rounded-xl border border-white/10 bg-white/[0.03] text-center font-mono text-2xl font-semibold uppercase text-gold-100 caret-gold-300 outline-none transition focus:border-gold-300/60 focus:bg-gold-300/[0.04] focus:ring-4 focus:ring-gold-400/10 sm:h-16 sm:w-13 sm:text-3xl;
+      }
+      .code-box {
+        @apply grid h-14 w-11 place-items-center rounded-xl border border-gold-300/20 bg-linear-to-b from-gold-300/[0.09] to-transparent font-mono text-2xl font-semibold text-gold-100 shadow-[inset_0_1px_0_rgba(255,255,255,.06)] sm:h-16 sm:w-13 sm:text-3xl;
+      }
+      .badge {
+        @apply inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-3 py-1 text-xs font-medium text-zinc-300 backdrop-blur;
+      }
+      .gold-text {
+        @apply bg-linear-to-b from-gold-50 via-gold-200 to-gold-500 bg-clip-text text-transparent;
+      }
+    }
+  </style>
+</head>
+
+<body class="min-h-dvh bg-[#09090b] font-sans text-zinc-100 antialiased selection:bg-gold-300/25 selection:text-white">
+
+  <!-- Background: warm glow, fine grid, vignette -->
+  <div aria-hidden="true" class="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
+    <div class="absolute -top-64 left-1/2 h-[640px] w-[1000px] -translate-x-1/2 rounded-full bg-[radial-gradient(closest-side,rgba(214,171,98,.22),rgba(214,171,98,.06)_55%,transparent)] blur-2xl"></div>
+    <div class="absolute bottom-[-20rem] right-[-10rem] h-[520px] w-[520px] rounded-full bg-[radial-gradient(closest-side,rgba(127,90,41,.18),transparent)] blur-2xl"></div>
+    <div class="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,.035)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.035)_1px,transparent_1px)] [background-size:56px_56px] [mask-image:radial-gradient(ellipse_at_top,black,transparent_65%)]"></div>
+  </div>
+
+  <!-- Header -->
+  <header class="mx-auto flex max-w-xl items-center justify-between px-4 pt-6">
+    <div class="flex items-center gap-2.5">
+      <div class="grid size-9 place-items-center rounded-xl bg-linear-to-b from-gold-100 to-gold-500 text-[#1b1407] shadow-[0_6px_24px_-6px_rgba(214,171,98,.6)] ring-1 ring-inset ring-white/40">
+        <svg class="size-5" viewBox="0 0 24 24" fill="currentColor"><path d="M13.5 2.25 5.25 13.5h5.25L9.75 21.75 18.75 10.5H13.5z"/></svg>
+      </div>
+      <span class="text-lg font-semibold tracking-tight">FileBeam</span>
+    </div>
+    <span id="net-pill" class="badge">
+      <span class="size-2 rounded-full bg-emerald-400"></span><span>Online</span>
+    </span>
+  </header>
+
+  <main class="mx-auto max-w-xl px-4 pb-16 pt-12 sm:pt-16">
+    <!-- Hero -->
+    <section class="text-center">
+      <p class="mx-auto mb-5 inline-flex items-center gap-2 rounded-full border border-gold-300/20 bg-gold-300/[0.06] px-3 py-1 text-xs font-medium tracking-wide text-gold-200">
+        <span class="size-1.5 rounded-full bg-gold-300 shadow-[0_0_10px_rgba(228,197,135,.9)]"></span>
+        Peer-to-peer file transfer
+      </p>
+      <h1 class="text-[2.6rem] font-semibold leading-[1.05] tracking-tight text-balance text-white sm:text-6xl">
+        Send files
+        <span class="gold-text block font-serif text-[3.1rem] font-normal italic leading-[1.05] sm:text-7xl">device to device</span>
+      </h1>
+      <p class="mx-auto mt-5 max-w-md text-balance text-[15px] leading-relaxed text-zinc-400">
+        Direct, encrypted and free. Your files go straight to the other device and are never uploaded to a server.
+      </p>
+      <div class="mt-6 flex flex-wrap justify-center gap-2">
+        <span class="badge">
+          <svg class="size-3.5 text-gold-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z"/></svg>
+          End-to-end encrypted
+        </span>
+        <span class="badge">
+          <svg class="size-3.5 text-gold-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5"/></svg>
+          No size limit
+        </span>
+        <span class="badge">
+          <svg class="size-3.5 text-gold-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5"/></svg>
+          Free, no sign-up
+        </span>
+      </div>
+    </section>
+
+    <!-- Main card -->
+    <div class="relative mt-12 rounded-3xl border border-white/[0.08] bg-linear-to-b from-white/[0.05] to-white/[0.015] p-2 shadow-[0_40px_120px_-30px_rgba(0,0,0,.9)] backdrop-blur-xl">
+      <div aria-hidden="true" class="absolute inset-x-12 -top-px h-px bg-linear-to-r from-transparent via-gold-300/70 to-transparent"></div>
+
+      <!-- Tabs -->
+      <nav class="relative grid grid-cols-2 rounded-2xl bg-black/30 p-1 ring-1 ring-inset ring-white/[0.06]" role="tablist">
+        <span id="tab-indicator" class="absolute inset-y-1 left-1 w-[calc(50%-4px)] rounded-xl bg-linear-to-b from-white/[0.10] to-white/[0.04] shadow-[inset_0_1px_0_rgba(255,255,255,.08)] ring-1 ring-white/10 transition-transform duration-300 ease-out"></span>
+        <button class="tab relative z-10 flex cursor-pointer items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-white transition-colors" role="tab" aria-selected="true" data-tab="send">
+          <svg class="size-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5"/></svg>
+          Send
+        </button>
+        <button class="tab relative z-10 flex cursor-pointer items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-semibold text-zinc-500 transition-colors hover:text-zinc-300" role="tab" aria-selected="false" data-tab="receive">
+          <svg class="size-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>
+          Receive
+        </button>
+      </nav>
+
+      <!-- ================= SEND ================= -->
+      <section id="tab-send" class="p-3 pt-4 sm:p-5">
+        <div id="send-pick">
+          <label id="drop" for="file-input"
+                 class="group relative flex cursor-pointer flex-col items-center justify-center gap-4 rounded-2xl border border-dashed border-white/15 bg-black/20 px-6 py-12 text-center transition-all duration-300 hover:border-gold-300/40 hover:bg-gold-300/[0.03] focus-within:border-gold-300/60 data-[over=true]:scale-[1.01] data-[over=true]:border-gold-300/70 data-[over=true]:bg-gold-300/[0.06]">
+            <input type="file" id="file-input" multiple class="sr-only">
+            <div class="grid size-16 place-items-center rounded-2xl bg-linear-to-b from-gold-300/20 to-gold-500/[0.04] text-gold-200 ring-1 ring-inset ring-gold-300/25 shadow-[0_10px_40px_-10px_rgba(214,171,98,.45)] transition-transform duration-300 group-hover:-translate-y-1 group-hover:scale-105">
+              <svg class="size-8" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 16.5V9.75m0 0 3 3m-3-3-3 3M6.75 19.5a4.5 4.5 0 0 1-1.41-8.775 5.25 5.25 0 0 1 10.233-2.33 3 3 0 0 1 3.758 3.848A3.752 3.752 0 0 1 18 19.5H6.75Z"/></svg>
+            </div>
+            <div>
+              <p class="text-base font-semibold text-white">Drop files here or <span class="text-gold-300 underline decoration-gold-300/40 underline-offset-4">browse</span></p>
+              <p class="mt-1 text-sm text-zinc-500">Any file type, any size, as many as you like</p>
+            </div>
+          </label>
+
+          <div id="selected-head" class="mt-5 flex items-center justify-between px-1" hidden>
+            <p id="selected-count" class="text-sm font-medium text-zinc-300"></p>
+            <button id="clear-btn" class="cursor-pointer text-sm font-medium text-zinc-500 transition hover:text-rose-300">Clear all</button>
+          </div>
+          <ul id="selected" class="mt-2 max-h-80 space-y-2 overflow-y-auto pr-1"></ul>
+
+          <button id="share-btn" class="btn-primary mt-5 w-full" disabled>
+            <svg class="size-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 12 3.269 3.125A59.769 59.769 0 0 1 21.485 12 59.768 59.768 0 0 1 3.27 20.875L5.999 12Zm0 0h7.5"/></svg>
+            <span id="share-label">Choose files to share</span>
+          </button>
+        </div>
+
+        <div id="send-share" hidden>
+          <p class="text-center text-xs font-semibold uppercase tracking-[.2em] text-zinc-500">Your share code</p>
+          <div id="code" class="mt-4 flex justify-center gap-1.5 sm:gap-2" aria-live="polite"></div>
+
+          <div class="mt-5 flex flex-wrap justify-center gap-2">
+            <button id="copy-code" class="btn-secondary">
+              <svg class="size-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 8.25V6a2.25 2.25 0 0 0-2.25-2.25H6A2.25 2.25 0 0 0 3.75 6v8.25A2.25 2.25 0 0 0 6 16.5h2.25m8.25-8.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-7.5A2.25 2.25 0 0 1 8.25 18v-1.5m8.25-8.25h-6a2.25 2.25 0 0 0-2.25 2.25v6"/></svg>
+              Copy code
+            </button>
+            <button id="copy-link" class="btn-secondary" hidden>
+              <svg class="size-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 0 1 1.242 7.244l-4.5 4.5a4.5 4.5 0 0 1-6.364-6.364l1.757-1.757m13.35-.622 1.757-1.757a4.5 4.5 0 0 0-6.364-6.364l-4.5 4.5a4.5 4.5 0 0 0 1.242 7.244"/></svg>
+              Copy link
+            </button>
+            <button id="native-share" class="btn-secondary" hidden>
+              <svg class="size-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M7.217 10.907a2.25 2.25 0 1 0 0 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186 9.566-5.314m-9.566 7.5 9.566 5.314m0 0a2.25 2.25 0 1 0 3.935 2.186 2.25 2.25 0 0 0-3.935-2.186Zm0-12.814a2.25 2.25 0 1 0 3.933-2.185 2.25 2.25 0 0 0-3.933 2.185Z"/></svg>
+              Share
+            </button>
+          </div>
+
+          <div id="link-box" class="mt-6 flex items-center gap-4 rounded-2xl border border-white/[0.07] bg-black/20 p-4" hidden>
+            <div id="qr" class="shrink-0 rounded-xl bg-white p-2 shadow-[0_0_0_1px_rgba(228,197,135,.35),0_10px_30px_-10px_rgba(214,171,98,.5)] [&_img]:size-28 [&_canvas]:size-28"></div>
+            <div class="min-w-0">
+              <p class="font-semibold text-white">Scan with your phone</p>
+              <p class="mt-1 text-sm leading-relaxed text-zinc-400">Point your camera at the code. The page opens with the code filled in and the transfer starts on its own.</p>
+            </div>
+          </div>
+
+          <p id="send-status" hidden></p>
+
+          <ul id="transfers" class="mt-4 space-y-3"></ul>
+
+          <div class="mt-6 flex items-center justify-between gap-3 border-t border-white/[0.07] pt-4">
+            <p id="share-summary" class="min-w-0 truncate text-sm text-zinc-500"></p>
+            <button id="stop-btn" class="btn-secondary shrink-0">Stop sharing</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= RECEIVE ================= -->
+      <section id="tab-receive" class="p-3 pt-4 sm:p-5" hidden>
+        <form id="recv-form" class="py-4" autocomplete="off">
+          <div class="mx-auto grid size-14 place-items-center rounded-2xl bg-linear-to-b from-gold-300/20 to-gold-500/[0.04] text-gold-200 ring-1 ring-inset ring-gold-300/25 shadow-[0_10px_40px_-10px_rgba(214,171,98,.45)]">
+            <svg class="size-7" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 5.25a3 3 0 0 1 3 3m3 0a6 6 0 0 1-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1 1 21.75 8.25Z"/></svg>
+          </div>
+          <p class="mt-5 text-center font-serif text-3xl italic text-white">Enter the share code</p>
+          <p class="mt-1 text-center text-sm text-zinc-500">It's the 6 characters shown on the sending device.</p>
+          <div id="otp" class="mt-7 flex justify-center gap-1.5 sm:gap-2"></div>
+          <button type="submit" class="btn-primary mt-7 w-full">
+            Connect
+            <svg class="size-4" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3"/></svg>
+          </button>
+        </form>
+
+        <div id="recv-session" hidden>
+          <div class="flex items-center gap-4 rounded-2xl border border-white/[0.07] bg-black/20 p-4">
+            <div class="relative size-20 shrink-0">
+              <div id="ring-spin" class="size-full">
+                <svg viewBox="0 0 80 80" class="size-full -rotate-90">
+                  <defs>
+                    <linearGradient id="gold-grad" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0" stop-color="#f6ecd2"/>
+                      <stop offset="1" stop-color="#c49447"/>
+                    </linearGradient>
+                  </defs>
+                  <circle cx="40" cy="40" r="34" fill="none" stroke-width="6" class="stroke-white/[0.07]"/>
+                  <circle id="ring" cx="40" cy="40" r="34" fill="none" stroke-width="6" stroke-linecap="round"
+                          stroke="url(#gold-grad)" class="transition-[stroke-dashoffset] duration-300"
+                          stroke-dasharray="213.628" stroke-dashoffset="213.628"/>
+                </svg>
+              </div>
+              <div id="ring-label" class="absolute inset-0 grid place-items-center text-sm font-bold tabular-nums text-gold-100"></div>
+            </div>
+            <div class="min-w-0">
+              <p id="recv-title" class="font-semibold text-white">Connecting…</p>
+              <p id="recv-sub" class="mt-0.5 text-sm text-zinc-400"></p>
+            </div>
+          </div>
+
+          <ul id="incoming" class="mt-4 max-h-96 space-y-2 overflow-y-auto pr-1"></ul>
+
+          <div class="mt-5 flex gap-2">
+            <button id="save-all" class="btn-primary flex-1" hidden>
+              <svg class="size-5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>
+              Save all
+            </button>
+            <button id="recv-reset" class="btn-secondary flex-1 py-3">Cancel</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- How it works -->
+    <section class="mt-16">
+      <h2 class="text-center text-xs font-semibold uppercase tracking-[.25em] text-zinc-500">How it works</h2>
+      <ol class="mt-6 grid gap-3 sm:grid-cols-3">
+        <li class="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-5">
+          <span class="font-serif text-3xl italic text-gold-300">01</span>
+          <p class="mt-2 font-semibold text-white">Pick files</p>
+          <p class="mt-1 text-sm leading-relaxed text-zinc-500">Choose or drop files on the sending device.</p>
+        </li>
+        <li class="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-5">
+          <span class="font-serif text-3xl italic text-gold-300">02</span>
+          <p class="mt-2 font-semibold text-white">Share the code</p>
+          <p class="mt-1 text-sm leading-relaxed text-zinc-500">Type the code or scan the QR on the other device.</p>
+        </li>
+        <li class="rounded-2xl border border-white/[0.07] bg-white/[0.02] p-5">
+          <span class="font-serif text-3xl italic text-gold-300">03</span>
+          <p class="mt-2 font-semibold text-white">Files fly across</p>
+          <p class="mt-1 text-sm leading-relaxed text-zinc-500">They travel directly and encrypted. No server copy.</p>
+        </li>
+      </ol>
+    </section>
+
+    <footer class="mt-14 text-center text-xs text-zinc-600">
+      Keep both pages open until the transfer finishes.
+    </footer>
+  </main>
+
+  <!-- Toasts -->
+  <div id="toasts" class="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex flex-col items-center gap-2 px-4"></div>
+
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
