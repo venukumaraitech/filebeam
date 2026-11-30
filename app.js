@@ -26,6 +26,10 @@ const RING_CIRC = 2 * Math.PI * 34;
 
 const $ = (sel) => document.querySelector(sel);
 
+const IS_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IS_STANDALONE = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
 /* ============================ helpers ============================ */
 
 function el(tag, cls, text) {
@@ -765,6 +769,17 @@ function fileRow(f) {
       save.href = url;
       save.download = f.name;
       save.hidden = false;
+      // Installed on iPhone/iPad, downloads are clumsy; the share sheet offers
+      // "Save to Photos" / "Save to Files" instead.
+      if (IS_IOS && IS_STANDALONE) {
+        const file = new File([blob], f.name, { type: blob.type });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          save.addEventListener('click', (e) => {
+            e.preventDefault();
+            navigator.share({ files: [file] }).catch(() => {});
+          });
+        }
+      }
       if (/^image\/(png|jpe?g|gif|webp|avif|bmp|svg\+xml)$/.test(f.type) && blob.size <= PREVIEW_MAX) {
         const img = el('img', 'size-full object-cover');
         img.src = url;
@@ -861,15 +876,85 @@ function receiveFrom(conn, peer, code, onOpen) {
   });
 }
 
-/* ---------- open straight into Receive when the link has ?code= ---------- */
+/* =================================================================
+ * PWA: service worker, install button, files shared from other apps
+ * ================================================================= */
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
+}
+
+let installPrompt = null;
+const installBtn = $('#install-btn');
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  installBtn.hidden = false;
+});
+
+window.addEventListener('appinstalled', () => {
+  installPrompt = null;
+  installBtn.hidden = true;
+  toast('FileBeam installed');
+});
+
+if (IS_IOS && !IS_STANDALONE) installBtn.hidden = false; // iOS has no install prompt; show steps instead
+
+installBtn.addEventListener('click', async () => {
+  if (installPrompt) {
+    installPrompt.prompt();
+    await installPrompt.userChoice.catch(() => {});
+    installPrompt = null;
+    installBtn.hidden = true;
+  } else {
+    $('#ios-install').showModal();
+  }
+});
+$('#ios-install-close').addEventListener('click', () => $('#ios-install').close());
+$('#ios-install').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+
+/** Pick up files that another app shared to FileBeam (parked by the service worker). */
+async function loadSharedFiles() {
+  try {
+    if (!('caches' in window) || !(await caches.has('filebeam-share'))) return;
+    const cache = await caches.open('filebeam-share');
+    const keys = await cache.keys();
+    keys.sort((a, b) => Number(a.url.split('/').pop()) - Number(b.url.split('/').pop()));
+    const files = [];
+    for (const key of keys) {
+      const res = await cache.match(key);
+      if (!res) continue;
+      const blob = await res.blob();
+      const name = decodeURIComponent(res.headers.get('x-filename') || 'shared-file');
+      files.push(new File([blob], name, { type: blob.type }));
+    }
+    await caches.delete('filebeam-share');
+    if (files.length) {
+      showTab('send');
+      addFiles(files);
+      toast(`${plural(files.length, 'file')} ready to share`);
+    }
+  } catch { /* nothing shared */ }
+}
+
+/* ---------- startup: ?code=, ?tab=, ?shared= ---------- */
 
 (function init() {
   renderSelected();
-  const code = normalizeCode(new URLSearchParams(location.search).get('code')).slice(0, CODE_LEN);
+  const params = new URLSearchParams(location.search);
+  const code = normalizeCode(params.get('code')).slice(0, CODE_LEN);
+  const tab = params.get('tab');
+  if (location.search) history.replaceState(null, '', location.pathname);
+
   if (code) {
     showTab('receive');
     fillOtpFrom(0, code);
-    history.replaceState(null, '', location.pathname);
     connect(code);
+  } else if (tab === 'receive' || tab === 'send') {
+    showTab(tab);
   }
+  if (params.has('shared')) loadSharedFiles();
 })();

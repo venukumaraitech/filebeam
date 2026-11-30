@@ -8,6 +8,18 @@ Send files straight from one device to another in the browser. Files travel peer
 2. **Receive:** on the other device, open the site, tap **Receive** and enter the code, or scan the QR code.
 3. The files go directly between the two browsers. The free [PeerJS](https://peerjs.com) server only helps the devices find each other.
 
+## Install as an app (PWA)
+
+- **Android / desktop Chrome or Edge:** tap **Install app** in the header, or use the browser's install option.
+- **iPhone / iPad:** in Safari, tap Share, then **Add to Home Screen**.
+
+Once installed, FileBeam:
+- opens instantly and works offline (transfers still need an internet connection to find the other device)
+- appears in the Android share sheet: share photos or files from any app to FileBeam to send them
+- has Send and Receive shortcuts when you long-press the app icon
+
+When you change `index.html` or `app.js`, bump `VERSION` in `sw.js` so installed apps pick up the update.
+
 ## Stack
 
 - Plain HTML and JavaScript, no build step
